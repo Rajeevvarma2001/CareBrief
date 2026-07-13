@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api } from "../api.js";
 import MarkdownView from "../components/MarkdownView.jsx";
+import MedicationSchedule from "../components/MedicationSchedule.jsx";
 
 export default function VisitDetail() {
   const { id } = useParams();
@@ -10,6 +11,8 @@ export default function VisitDetail() {
   const [generating, setGenerating] = useState("");
   const [outcome, setOutcome] = useState({ diagnosis: "", doctor_notes: "", follow_up: "", prescriptionsText: "" });
   const [editing, setEditing] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [emailStatus, setEmailStatus] = useState("");
 
   const load = () =>
     api(`/visits/${id}`)
@@ -42,6 +45,39 @@ export default function VisitDetail() {
     } finally {
       inFlight.current = false;
       setGenerating("");
+    }
+  }
+
+  async function emailSummary() {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setGenerating("email");
+    setError("");
+    setEmailStatus("");
+    try {
+      const result = await api(`/visits/${id}/email-summary`, { method: "POST" });
+      setEmailStatus(
+        result.status === "sent"
+          ? `Sent to ${result.to_email}`
+          : `Recorded in the outbox for ${result.to_email} (simulated — configure SMTP to really send)`
+      );
+      await load();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      inFlight.current = false;
+      setGenerating("");
+    }
+  }
+
+  const intakeLink = visit?.intake_token ? `${window.location.origin}/intake/${visit.intake_token}` : null;
+  async function copyIntakeLink() {
+    try {
+      await navigator.clipboard.writeText(intakeLink);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2500);
+    } catch {
+      setError("Could not copy — the link is: " + intakeLink);
     }
   }
 
@@ -99,11 +135,43 @@ export default function VisitDetail() {
       <section className="phase-section">
         <div className="phase-head">
           <h2>1 · Before the Consultation</h2>
-          <button className="btn btn-primary" onClick={() => generate("brief")} disabled={!!generating}>
-            {generating === "brief" ? "Generating…" : "Generate Clinical Brief"}
-          </button>
+          <div className="page-actions">
+            {intakeLink && (
+              <button className="btn" onClick={copyIntakeLink}>
+                {copied ? "✓ Link copied" : "Copy patient intake link"}
+              </button>
+            )}
+            <Link to={`/visits/${id}/intake`} className="btn">Staff intake view</Link>
+            <button className="btn btn-primary" onClick={() => generate("brief")} disabled={!!generating}>
+              {generating === "brief" ? "Generating…" : "Generate Clinical Brief"}
+            </button>
+          </div>
         </div>
-        <p className="muted">A one-page AI brief so the consultation starts informed — history, medications, and risks worth noticing.</p>
+        <p className="muted">
+          Send the patient their secure intake link, then generate a one-page AI brief — history, intake answers,
+          uploaded documents, and risks worth noticing.
+        </p>
+
+        {visit.intake ? (
+          <div className="card intake-card">
+            <div className="brief-meta">
+              Patient intake submitted {new Date(visit.intake.updated_at + "Z").toLocaleString()}
+              {visit.intake_documents?.length ? ` · ${visit.intake_documents.length} document(s): ${visit.intake_documents.map((d) => d.filename).join(", ")}` : ""}
+            </div>
+            {visit.intake.symptoms && <p><strong>Symptoms:</strong> {visit.intake.symptoms}{visit.intake.symptom_duration ? ` (${visit.intake.symptom_duration})` : ""}</p>}
+            {visit.intake.medication_changes && <p><strong>Medication changes:</strong> {visit.intake.medication_changes}</p>}
+            {visit.intake.history_text && <p><strong>Patient note:</strong> {visit.intake.history_text}</p>}
+            {visit.intake.summary && (
+              <details>
+                <summary>AI intake summary</summary>
+                <MarkdownView content={visit.intake.summary} />
+              </details>
+            )}
+          </div>
+        ) : (
+          <p className="muted">No patient intake yet — copy the intake link above and share it with the patient.</p>
+        )}
+
         {clinicalBriefs.map((b) => (
           <div key={b.id} className="card brief-card">
             <div className="brief-meta">Generated {new Date(b.created_at + "Z").toLocaleString()} · {b.generated_by}</div>
@@ -151,16 +219,40 @@ export default function VisitDetail() {
       <section className="phase-section">
         <div className="phase-head">
           <h2>3 · After the Consultation</h2>
-          <button
-            className="btn btn-primary"
-            onClick={() => generate("summary")}
-            disabled={!!generating || (!visit.diagnosis && !visit.doctor_notes)}
-            title={!visit.diagnosis && !visit.doctor_notes ? "Record the outcome first" : ""}
-          >
-            {generating === "summary" ? "Generating…" : "Generate Patient Summary"}
-          </button>
+          <div className="page-actions">
+            <button
+              className="btn btn-primary"
+              onClick={() => generate("summary")}
+              disabled={!!generating || (!visit.diagnosis && !visit.doctor_notes)}
+              title={!visit.diagnosis && !visit.doctor_notes ? "Record the outcome first" : ""}
+            >
+              {generating === "summary" ? "Generating…" : "Generate Patient Summary"}
+            </button>
+            <button
+              className="btn"
+              onClick={emailSummary}
+              disabled={!!generating || patientSummaries.length === 0}
+              title={patientSummaries.length === 0 ? "Generate the patient summary first" : ""}
+            >
+              {generating === "email" ? "Sending…" : "✉ Email to patient"}
+            </button>
+          </div>
         </div>
-        <p className="muted">A plain-English summary the patient can actually understand — what was found, why each medication matters, and what to do next.</p>
+        <p className="muted">A plain-English summary the patient can actually understand — then deliver it straight to their inbox.</p>
+
+        {emailStatus && <div className="success-banner">✓ {emailStatus} · <Link to="/outbox">View outbox</Link></div>}
+        {visit.emails?.length > 0 && !emailStatus && (
+          <p className="muted">
+            Last emailed {new Date(visit.emails[0].sent_at + "Z").toLocaleString()} to {visit.emails[0].to_email} ({visit.emails[0].status}).
+          </p>
+        )}
+
+        {visit.prescriptions.length > 0 && patientSummaries.length > 0 && (
+          <div className="card">
+            <MedicationSchedule prescriptions={visit.prescriptions} />
+          </div>
+        )}
+
         {patientSummaries.map((b) => (
           <div key={b.id} className="card brief-card summary-card">
             <div className="brief-meta">Generated {new Date(b.created_at + "Z").toLocaleString()} · {b.generated_by}</div>

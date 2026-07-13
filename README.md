@@ -1,9 +1,12 @@
 # CareBrief
 
-A hospital-first platform built around the two moments where medical information gets lost:
+A hospital-first platform built around the two moments where medical information gets lost. The full product flow, running locally:
 
-1. **Before the consultation** — the doctor gets a one-page AI-generated clinical brief: relevant history, current medications, allergies, and key risks worth noticing. Less time searching, more time treating.
-2. **After the consultation** — the patient gets a plain-English visit summary: what was found, why each medication was prescribed, a medication schedule, and follow-up instructions.
+1. **Booking** — the patient receives a secure intake link (no account needed): a short questionnaire plus document uploads (labs, scans, old reports).
+2. **Before the consultation** — the doctor gets a one-page AI-generated clinical brief: relevant history, the patient's intake answers, uploaded documents, current medications, allergies, and key risks worth noticing.
+3. **The visit** — the doctor records diagnosis, prescriptions, and follow-up as usual.
+4. **After the consultation** — the patient gets a plain-English summary: what was found, why each medication was prescribed, a visual medication schedule, and follow-up instructions.
+5. **Delivery** — the summary is emailed to the patient. Locally, emails land in a simulated Outbox (viewable in the app); configure SMTP to really send (Amazon SES in production).
 
 CareBrief doesn't replace an EHR, doesn't prescribe, and doesn't send prescriptions to pharmacies. It fits alongside existing hospital systems and focuses on one job: making sure information isn't lost between booking an appointment and walking out of the hospital.
 
@@ -45,14 +48,19 @@ Copy `server/.env.example` to `server/.env` and set `ANTHROPIC_API_KEY`. Briefs 
 | Method | Path | Purpose |
 |---|---|---|
 | POST | `/api/auth/register` · `/api/auth/login` | Doctor accounts (JWT) |
+| GET/POST | `/api/intake/:token` (+ `/documents`, `/submit`) | Public patient intake via secure per-visit link |
 | GET/POST/PUT | `/api/patients` | Patient records (history, meds, allergies) |
 | GET/POST/PUT | `/api/visits` | Appointments and consultation outcomes |
-| POST | `/api/visits/:id/brief` | Generate the pre-consultation clinical brief |
+| GET/POST | `/api/visits/:id/intake` … | Staff-side intake (documents, questionnaire, AI intake brief) |
+| POST | `/api/visits/:id/brief` | Generate the pre-consultation clinical brief (includes intake + documents) |
 | POST | `/api/visits/:id/summary` | Generate the plain-English patient summary |
+| POST | `/api/visits/:id/email-summary` | Email the summary to the patient (simulated locally) |
+| GET | `/api/emails` | The outbox — every email sent or simulated |
 
-## Roadmap (not in the base app yet)
+When Claude is enabled, uploaded PDFs and images are passed to it natively (document/image blocks), so scanned reports genuinely inform the clinical brief. In mock mode, documents are listed by name.
 
-- Email delivery of visit summaries to the patient's inbox
-- Report/document uploads attached to patient records
-- AWS serverless deployment (Lambda + API Gateway + DynamoDB, Claude via Amazon Bedrock)
+## Roadmap (next: AWS)
+
+- AWS serverless deployment per the CareBrief Final Analysis: Amplify (React), API Gateway + Lambda, Aurora Serverless v2, S3 for documents, SES for email, Cognito for auth, Claude via Amazon Bedrock — all inside AWS's HIPAA boundary under one BAA
 - Roles & permissions (admin, front desk, clinician)
+- Intake link delivery by email/SMS at booking time

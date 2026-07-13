@@ -56,7 +56,48 @@ CREATE TABLE IF NOT EXISTS briefs (
   generated_by TEXT NOT NULL DEFAULT 'mock',
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+CREATE TABLE IF NOT EXISTS visit_intake_documents (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  visit_id    INTEGER NOT NULL REFERENCES visits(id) ON DELETE CASCADE,
+  filename    TEXT NOT NULL,
+  mime_type   TEXT,
+  content     TEXT,
+  note        TEXT,
+  uploaded_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS visit_intake (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  visit_id      INTEGER NOT NULL REFERENCES visits(id) ON DELETE CASCADE,
+  history_text  TEXT,
+  summary       TEXT,
+  updated_at    TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS emails (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  visit_id   INTEGER NOT NULL REFERENCES visits(id) ON DELETE CASCADE,
+  to_email   TEXT NOT NULL,
+  to_name    TEXT,
+  subject    TEXT NOT NULL,
+  body_markdown TEXT NOT NULL,
+  status     TEXT NOT NULL DEFAULT 'simulated',
+  sent_at    TEXT NOT NULL DEFAULT (datetime('now'))
+);
 `);
+
+// Additive migrations for databases created before these columns existed.
+const migrations = [
+  "ALTER TABLE visits ADD COLUMN intake_token TEXT",
+  "ALTER TABLE visit_intake ADD COLUMN symptoms TEXT",
+  "ALTER TABLE visit_intake ADD COLUMN symptom_duration TEXT",
+  "ALTER TABLE visit_intake ADD COLUMN medication_changes TEXT",
+  "ALTER TABLE visit_intake_documents ADD COLUMN content_base64 TEXT",
+];
+for (const sql of migrations) {
+  try { db.exec(sql); } catch { /* column already exists */ }
+}
 
 export function parsePatient(row) {
   if (!row) return null;

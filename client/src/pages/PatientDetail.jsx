@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { api } from "../api.js";
 
 export default function PatientDetail() {
   const { id } = useParams();
+  const navigate = useNavigate();
   const [patient, setPatient] = useState(null);
   const [visits, setVisits] = useState([]);
   const [showVisitForm, setShowVisitForm] = useState(false);
@@ -25,7 +26,7 @@ export default function PatientDetail() {
     e.preventDefault();
     setError("");
     try {
-      await api("/visits", {
+      const createdVisit = await api("/visits", {
         method: "POST",
         body: JSON.stringify({
           patient_id: Number(id),
@@ -35,7 +36,7 @@ export default function PatientDetail() {
       });
       setShowVisitForm(false);
       setVisitForm({ date: "", time: "09:00", reason: "" });
-      load();
+      navigate(`/visits/${createdVisit.id}/intake`);
     } catch (err) {
       setError(err.message);
     }

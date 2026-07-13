@@ -62,13 +62,55 @@ function patientContext(patient, pastVisits = []) {
   );
 }
 
-async function callClaude(system, userText) {
+// Uploaded documents become Claude content blocks: PDFs and images are passed
+// natively; text files are inlined; other binaries are referenced by name only.
+function documentBlocks(documents = []) {
+  const blocks = [];
+  for (const doc of documents) {
+    if (doc.content_base64 && doc.mime_type === "application/pdf") {
+      blocks.push({
+        type: "document",
+        source: { type: "base64", media_type: "application/pdf", data: doc.content_base64 },
+        title: doc.filename,
+      });
+    } else if (doc.content_base64 && /^image\/(png|jpeg|gif|webp)$/.test(doc.mime_type || "")) {
+      blocks.push({
+        type: "image",
+        source: { type: "base64", media_type: doc.mime_type, data: doc.content_base64 },
+      });
+    } else if (doc.content) {
+      blocks.push({
+        type: "text",
+        text: `Uploaded document "${doc.filename}"${doc.note ? ` (note: ${doc.note})` : ""}:\n${doc.content.slice(0, 8000)}`,
+      });
+    } else {
+      blocks.push({
+        type: "text",
+        text: `Uploaded document "${doc.filename}" (${doc.mime_type || "unknown type"}) — content not readable as text.`,
+      });
+    }
+  }
+  return blocks;
+}
+
+function intakeContext(intake) {
+  if (!intake) return "No pre-visit intake submitted.";
+  return [
+    intake.symptoms ? `- Current symptoms (patient-reported): ${intake.symptoms}` : null,
+    intake.symptom_duration ? `- Symptom duration: ${intake.symptom_duration}` : null,
+    intake.medication_changes ? `- Recent medication changes: ${intake.medication_changes}` : null,
+    intake.history_text ? `- History note from patient: ${intake.history_text}` : null,
+    intake.summary ? `- AI intake summary:\n${intake.summary}` : null,
+  ].filter(Boolean).join("\n") || "Intake submitted with no details.";
+}
+
+async function callClaude(system, content) {
   const response = await client.messages.create({
     model: MODEL,
     max_tokens: 16000,
     thinking: { type: "adaptive" },
     system,
-    messages: [{ role: "user", content: userText }],
+    messages: [{ role: "user", content }],
   });
   if (response.stop_reason === "refusal") {
     throw new Error("The AI declined to generate this content.");
@@ -79,17 +121,23 @@ async function callClaude(system, userText) {
     .join("\n");
 }
 
-export async function generateClinicalBrief(patient, visit, pastVisits) {
+export async function generateClinicalBrief(patient, visit, pastVisits, intake = null, documents = []) {
   if (client) {
     const userText = `Today's visit — scheduled: ${visit.scheduled_at}, reason: ${visit.reason || "not stated"}.
 
 Patient record:
 ${patientContext(patient, pastVisits)}
 
-Generate the pre-consultation clinical brief.`;
-    return callClaude(CLINICAL_BRIEF_SYSTEM, userText);
+Pre-visit intake:
+${intakeContext(intake)}
+
+Generate the pre-consultation clinical brief. Incorporate anything relevant from the uploaded documents below.`;
+    return callClaude(CLINICAL_BRIEF_SYSTEM, [
+      { type: "text", text: userText },
+      ...documentBlocks(documents),
+    ]);
   }
-  return mockClinicalBrief(patient, visit, pastVisits);
+  return mockClinicalBrief(patient, visit, pastVisits, intake, documents);
 }
 
 export async function generatePatientSummary(patient, visit) {
@@ -109,11 +157,32 @@ Generate the patient-friendly visit summary.`;
   return mockPatientSummary(patient, visit);
 }
 
+export async function generateIntakeSummary(patient, intake, documents = []) {
+  if (client) {
+    const userText = `Patient: ${patient.name}
+
+Patient record context:
+- Conditions: ${JSON.stringify(patient.conditions || [])}
+- Allergies: ${JSON.stringify(patient.allergies || [])}
+- Medications: ${JSON.stringify(patient.medications || [])}
+
+Pre-visit intake (patient-reported):
+${intakeContext(intake)}
+
+Summarize the intake and the uploaded documents below into a concise doctor-facing one-page brief in Markdown with sections: ## Summary, ## Key Findings, ## Follow-Up Questions.`;
+    return callClaude(
+      `You are CareBrief, a clinical assistant. Summarize prior medical documents and patient-reported history for a doctor in a concise, factual Markdown format. Only use information provided; never invent findings.`,
+      [{ type: "text", text: userText }, ...documentBlocks(documents)]
+    );
+  }
+  return mockIntakeSummary(patient, intake, documents);
+}
+
 // ---------------------------------------------------------------------------
 // Mock generators — used when no ANTHROPIC_API_KEY is configured.
 // ---------------------------------------------------------------------------
 
-function mockClinicalBrief(patient, visit, pastVisits = []) {
+function mockClinicalBrief(patient, visit, pastVisits = [], intake = null, documents = []) {
   const meds = patient.medications.length
     ? patient.medications.map((m) => `- ${m.name} ${m.dose || ""} ${m.frequency || ""}`.trim()).join("\n")
     : "- No current medications on record";
@@ -134,6 +203,10 @@ ${patient.history ? `\n${patient.history}` : ""}
 
 **Previous visits:**
 ${past}
+
+**Pre-visit intake:**
+${intake ? intakeContext(intake) : "- No pre-visit intake submitted"}
+${documents.length ? `\n**Uploaded documents:** ${documents.map((d) => d.filename).join(", ")}` : ""}
 
 ## Current Medications
 ${meds}
@@ -172,4 +245,23 @@ ${visit.follow_up || "No specific follow-up was scheduled. Contact the clinic if
 
 ## When to Seek Help
 If your symptoms get worse, you have a reaction to a medication, or you feel something isn't right, contact your care team right away.`;
+}
+
+function mockIntakeSummary(patient, intake = null, documents = []) {
+  const docs = documents.length ? documents.map((doc) => `- ${doc.filename}${doc.note ? ` — ${doc.note}` : ""}`).join("\n") : "- No documents uploaded";
+  return `> *Mock intake summary — set ANTHROPIC_API_KEY to enable Claude-generated briefs.*
+
+## Summary
+Patient ${patient.name} has shared prior medical information for review before the consultation.
+
+## Key Findings
+${intake?.symptoms ? `- Current symptoms: ${intake.symptoms}` : "- No symptoms reported"}
+${intake?.symptom_duration ? `- Duration: ${intake.symptom_duration}` : ""}
+${intake?.medication_changes ? `- Medication changes: ${intake.medication_changes}` : ""}
+${intake?.history_text ? `- Patient note: ${intake.history_text}` : "- No history note provided"}
+${docs}
+
+## Follow-Up Questions
+- Are there urgent issues that need same-day attention?
+- Should the doctor request additional tests or specialist review?`;
 }
